@@ -1,0 +1,12 @@
+const base=Deno.env.get("SUPABASE_URL")!,secret=Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const cors={"Access-Control-Allow-Origin":"https://spike346.github.io","Access-Control-Allow-Headers":"authorization,apikey,content-type,x-client-info","Access-Control-Allow-Methods":"POST,OPTIONS","Cache-Control":"no-store","Content-Type":"application/json"};
+const out=(x:unknown,status=200)=>new Response(JSON.stringify(x),{status,headers:cors});
+async function db(path:string,method="GET",body?:unknown){const r=await fetch(base+"/rest/v1/"+path,{method,headers:{apikey:secret,Authorization:"Bearer "+secret,"Content-Type":"application/json",Prefer:"return=representation,resolution=merge-duplicates"},body:body===undefined?undefined:JSON.stringify(body)});if(!r.ok)throw Error("Database request rejected");return r.json()}
+async function hash(s:string){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s))),x=>x.toString(16).padStart(2,"0")).join("")}
+Deno.serve(async req=>{if(req.method==="OPTIONS")return new Response(null,{headers:cors});if(req.method!=="POST")return out({error:"Method not allowed"},405);try{const raw=await req.text();if(raw.length>16000)return out({error:"Request too large"},413);const b=JSON.parse(raw);if(!["load","submit"].includes(b.action)||typeof b.token!=="string"||!/^[a-f0-9]{64}$/.test(b.token))return out({error:"Invalid invitation"},403);
+const h=await hash(b.token),t=(await db("travelers?select=id,name&active=eq.true&invite_hash=eq."+h))[0];if(!t)return out({error:"Invalid or revoked invitation"},403);
+if(b.action==="load"){const s=(await db("submissions?select=choices,submitted_at&traveler_id=eq."+t.id))[0];return out({name:t.name,submission:s||null})}
+if(!Array.isArray(b.choices)||b.choices.length!==16)return out({error:"Choose all 16 activity slots"},400);
+const choices=b.choices.map((x:any)=>({day:x.day,period:x.period,activity_id:x.activity_id}));if(choices.some((x:any)=>typeof x.day!=="string"||typeof x.period!=="string"||typeof x.activity_id!=="string"))return out({error:"Invalid selection"},400);
+const s=await db("submissions?on_conflict=traveler_id","POST",{traveler_id:t.id,choices});return out({submitted_at:s[0].submitted_at});
+}catch{return out({error:"Request could not be completed. Check activity availability and try again."},400)}});
